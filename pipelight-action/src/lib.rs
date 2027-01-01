@@ -151,11 +151,41 @@ fn build_args(input: &Input, manifest: &str) -> Vec<String> {
         _other => args.extend(split_args(&input.command)),
     }
 
-    if !input.extra_args.trim().is_empty() {
-        args.extend(split_args(&input.extra_args));
+    let extra = split_args(&input.extra_args);
+    let mut combined: Vec<String> = args;
+    combined.extend(extra);
+
+    let subcommand = combined.first().map(String::as_str);
+    if matches!(subcommand, Some("run") | Some("trigger")) {
+        // `pipelight run` and `pipelight trigger` detach by default and exit
+        // successfully, which would make a failing pipeline look green in CI.
+        // Always attach (wait for the pipeline and propagate its status) and
+        // pass the manifest explicitly unless the caller already did.
+        let has_attach = combined.iter().any(|arg| arg == "--attach");
+        let has_config = combined
+            .iter()
+            .any(|arg| arg == "--config" || arg.starts_with("--config="));
+        if !has_attach {
+            insert_before_raw_separator(&mut combined, &["--attach"]);
+        }
+        if !has_config {
+            insert_before_raw_separator(&mut combined, &["--config", manifest]);
+        }
     }
 
-    args
+    combined
+}
+
+/// Insert values before a `--` separator (arguments after it belong to the
+/// embedded runtime, not to pipelight). If there is no separator, append.
+fn insert_before_raw_separator(args: &mut Vec<String>, values: &[&str]) {
+    let at = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    for (offset, value) in values.iter().enumerate() {
+        args.insert(at + offset, (*value).to_string());
+    }
 }
 
 /// Split an input the way a POSIX shell would split simple arguments.
@@ -277,7 +307,11 @@ fn build_pipelight(input: &Input) -> Result<String, Error> {
     // Fetch the requested ref before deciding whether the cached binary is
     // current. A shallow fetch is cheap and detects moved branches/tags.
     prepare_source(&input.repo, &input.r#ref, &source)?;
-    let head = run_command("git", &args(&["-C", source.as_str(), "rev-parse", "HEAD"]), None)?;
+    let head = run_command(
+        "git",
+        &args(&["-C", source.as_str(), "rev-parse", "HEAD"]),
+        None,
+    )?;
     let toolchain = format!(
         "{}\n{}",
         run_command("rustc", &args(&["-Vv"]), None)?,
@@ -596,7 +630,94 @@ extern "C" {
 
 #[cfg(test)]
 mod tests {
-    use super::host_target_from;
+    use super::{build_args, host_target_from};
+
+    fn input(command: &str, extra: &str) -> super::Input {
+        super::Input {
+            manifest: "/ws/pipelight.yml".to_string(),
+            artifact: "pipelight".to_string(),
+            command: command.to_string(),
+            channel: "stable".to_string(),
+            r#ref: "master".to_string(),
+            repo: "https://github.com/meta-introspector/pipelight.git".to_string(),
+            pipelight_path: String::new(),
+            cache_dir: "~/.cache/pipelight-action".to_string(),
+            extra_args: extra.to_string(),
+        }
+    }
+
+    #[test]
+    fn run_is_attached_and_gets_the_manifest() {
+        assert_eq!(
+            build_args(&input("run simple_example", ""), "/ws/pipelight.yml"),
+            vec![
+                "run",
+                "simple_example",
+                "--attach",
+                "--config",
+                "/ws/pipelight.yml"
+            ]
+        );
+    }
+
+    #[test]
+    fn run_does_not_duplicate_attach_or_config() {
+        assert_eq!(
+            build_args(
+                &input("run fail --attach", "--config /other.yml"),
+                "/ws/pipelight.yml"
+            ),
+            vec!["run", "fail", "--attach", "--config", "/other.yml"]
+        );
+    }
+
+    #[test]
+    fn run_options_precede_the_raw_separator() {
+        assert_eq!(
+            build_args(&input("run fail -- --flag", ""), "/ws/pipelight.yml"),
+            vec![
+                "run",
+                "fail",
+                "--attach",
+                "--config",
+                "/ws/pipelight.yml",
+                "--",
+                "--flag"
+            ]
+        );
+    }
+
+    #[test]
+    fn quoted_pipeline_names_survive() {
+        assert_eq!(
+            build_args(&input("run 'my pipeline'", ""), "/ws/pipelight.yml"),
+            vec![
+                "run",
+                "my pipeline",
+                "--attach",
+                "--config",
+                "/ws/pipelight.yml"
+            ]
+        );
+    }
+
+    #[test]
+    fn build_and_deploy_are_untouched() {
+        assert_eq!(
+            build_args(&input("build", ""), "/ws/pipelight.yml"),
+            vec![
+                "build",
+                "--manifest",
+                "/ws/pipelight.yml",
+                "--artifact",
+                "pipelight"
+            ]
+        );
+        assert_eq!(
+            build_args(&input("deploy", ""), "/ws/pipelight.yml"),
+            vec!["deploy", "--artifact", "pipelight", "--channel", "stable"]
+        );
+    }
 
     #[test]
     fn maps_common_host_architectures() {

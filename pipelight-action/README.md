@@ -25,22 +25,25 @@ command (the binary is placed on `PATH`):
 - uses: ./.github/actions/setup-pipelight
   with:
     ref: master
-- run: pipelight build --manifest pipelight.yml --artifact my-artifact
+- run: pipelight run ci --attach --config ci/pipelight.yaml
 ```
 
-The composite action only builds the CLI and exposes it on `PATH`; the command
-you run afterward can be any pipelight subcommand. `build`/`deploy` are
-available in newer CLIs, while older versions use commands such as `run`.
+The composite action only builds the CLI and exposes it on `PATH`; it does not
+add `--attach` to commands you run afterward. Use `--attach` for `pipelight
+run`/`pipelight trigger` in CI so the job waits for the pipeline and fails when
+a step fails. `build`/`deploy` are available in newer CLIs, while older
+versions use commands such as `run`.
 
 Or use the Rust action directly with its generated metadata
-(`pipelight-action/action.yaml`):
+(`pipelight-action/action.yaml`). For `run`/`trigger` it appends `--attach`
+and `--config <manifest>` automatically, so it waits for the pipeline and
+propagates failures without extra flags:
 
 ```yaml
 - uses: ./pipelight-action
   with:
-    command: build
-    manifest: pipelight.yml
-    artifact: my-artifact
+    command: run ci
+    manifest: ci/pipelight.yaml
 ```
 
 Or call the built package directly:
@@ -57,9 +60,9 @@ Inputs:
 
 | input | default | description |
 | --- | --- | --- |
-| `manifest` | `pipelight.yml` | Manifest used by `build`. |
+| `manifest` | `pipelight.yml` | Manifest used by `build`; passed to `run`/`trigger` via `--config`. |
 | `artifact` | `pipelight` | Artifact name passed to `build`/`deploy`. |
-| `command` | `build` | Command to run (`build`, `deploy`, or any pipelight subcommand). |
+| `command` | `build` | Command to run (`build`, `deploy`, or any pipelight subcommand). `run`/`trigger` are attached automatically. |
 | `channel` | `stable` | Channel passed to `deploy`. |
 | `ref` | `master` | Git ref of the pipelight source to build. |
 | `repo` | `https://github.com/meta-introspector/pipelight.git` | Pipelight source (URL or local path). |
@@ -71,8 +74,10 @@ Outputs: `pipelight-path`, `exit-code`, `manifest`, `artifact`.
 
 The action builds for the host architecture (via `node:os`) and caches the
 binary in `<cache-dir>/bin/pipelight-<os>-<arch>`, keyed by repository, ref,
-commit and toolchain. A failed pipelight command propagates its exit status and
-stderr, and the action exits non-zero.
+commit and toolchain. For `run`/`trigger` it passes `--attach` and
+`--config <manifest>` (unless already present) so a failing pipeline fails the
+action instead of detaching and exiting zero. A failed pipelight command
+propagates its exit status and stderr, and the action exits non-zero.
 
 ## Building the WASM action
 
