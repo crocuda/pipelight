@@ -1,0 +1,69 @@
+name: setup-pipelight
+description: Build the pipelight CLI with the Rust/WASM action instead of install.sh.
+
+inputs:
+  ref:
+    description: Git ref of the pipelight source to build.
+    required: false
+    default: master
+  repo:
+    description: Pipelight source repository (URL or local path).
+    required: false
+    default: https://github.com/meta-introspector/pipelight.git
+  pipelight-path:
+    description: Existing pipelight binary to reuse. When empty, build from source.
+    required: false
+    default: ""
+  cache-dir:
+    description: Directory used to cache the pipelight source and binary.
+    required: false
+    default: ~/.cache/pipelight-action
+
+outputs:
+  pipelight-path:
+    description: Path to the pipelight binary that was built or selected.
+    value: ${{ steps.run.outputs.pipelight-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build or select pipelight
+      id: run
+      shell: bash
+      env:
+        INPUT_COMMAND: --version
+        INPUT_REF: ${{ inputs.ref }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_PIPELIGHT_PATH: ${{ inputs.pipelight-path }}
+        INPUT_CACHE_DIR: ${{ inputs.cache-dir }}
+      run: |
+        set -euo pipefail
+        if [ -f "$GITHUB_WORKSPACE/pipelight-action/index.cjs" ]; then
+          action="$GITHUB_WORKSPACE/pipelight-action/index.cjs"
+        elif [ -f "$GITHUB_WORKSPACE/.github/actions/pipelight-action/index.cjs" ]; then
+          action="$GITHUB_WORKSPACE/.github/actions/pipelight-action/index.cjs"
+        else
+          echo "pipelight-action/index.cjs not found in $GITHUB_WORKSPACE" >&2
+          exit 1
+        fi
+        node "$action"
+
+    - name: Expose pipelight on PATH
+      shell: bash
+      env:
+        PIPELIGHT_PATH: ${{ steps.run.outputs.pipelight-path }}
+      run: |
+        set -euo pipefail
+        bin="$PIPELIGHT_PATH"
+        if [ -z "$bin" ]; then
+          echo "pipelight-path was not produced by the action" >&2
+          exit 1
+        fi
+        # The action caches the binary as pipelight-<os>-<arch>, so expose a
+        # stable `pipelight` name on PATH instead of the cache directory.
+        dir="$(mktemp -d)"
+        cp "$bin" "$dir/pipelight"
+        chmod +x "$dir/pipelight"
+        echo "PIPELIGHT_BIN=$bin" >> "$GITHUB_ENV"
+        echo "PIPELIGHT_PATH=$dir/pipelight" >> "$GITHUB_ENV"
+        echo "$dir" >> "$GITHUB_PATH"

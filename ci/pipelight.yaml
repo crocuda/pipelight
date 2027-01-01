@@ -1,0 +1,16 @@
+# Pipelines exercised by the CI matrix.
+#
+# The Rust/WASM action runs this manifest with `--attach`, so a failing step
+# fails the GitHub Actions job instead of detaching and exiting zero.
+pipelines:
+  - name: ci
+    steps:
+      - name: show version
+        commands:
+          - pipelight --version
+      - name: list pipelines
+        commands:
+          - pipelight ls --config ci/pipelight.yaml
+      - name: run nested smoke pipeline
+        commands:
+          - pipelight run simple_example --attach --config examples/pipelight.yaml
