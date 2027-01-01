@@ -132,6 +132,8 @@ jobs:
           set -euo pipefail
           cargo check --locked --target wasm32-unknown-unknown
           wasm-pack build --target nodejs --release --no-opt
+          # wasm-pack recreates this file; it is not part of the action.
+          rm -f pkg/.gitignore
 
       - name: Validate action package
         working-directory: pipelight-action
