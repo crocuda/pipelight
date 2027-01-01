@@ -1,0 +1,82 @@
+name: Build pipelight on macOS
+
+# Hosted arm64 macOS runners are frequently unavailable: jobs that queue for
+# more than ~15 minutes are cancelled before they start. macOS x86_64 is run
+# here instead, and Linux arm64 is covered by the main workflows. Add a
+# macos-14/macos-15 arm64 entry when runner capacity is available.
+
+on:
+  push:
+    # branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pipelight:
+    name: pipelight (macos-x86_64)
+    runs-on: macos-13
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+          key: pipelight-macos-x86_64-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            pipelight-macos-x86_64-
+
+      - name: Build pipelight
+        run: cargo build --release --locked --bin pipelight
+
+      # Runs the CI pipeline through the packaged WASM action and the native
+      # macOS binary, so the action's --attach/--config handling is exercised
+      # on macOS as well.
+      - name: Run pipelight jobs with the action
+        env:
+          INPUT_COMMAND: run ci
+          INPUT_MANIFEST: ci/pipelight.yaml
+          INPUT_PIPELIGHT_PATH: ${{ github.workspace }}/target/release/pipelight
+          INPUT_CACHE_DIR: ${{ runner.temp }}/pipelight-cache
+          GITHUB_OUTPUT: ${{ runner.temp }}/pipelight-output
+          GITHUB_STATE: ${{ runner.temp }}/pipelight-state
+        run: |
+          set -euo pipefail
+          node pipelight-action/index.cjs 2>&1 | tee pipelight.log
+          cat "$GITHUB_OUTPUT"
+          grep -q 'exit-code=0' "$GITHUB_OUTPUT"
+
+      - name: Upload pipelight binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipelight-native-macos-x86_64
+          path: target/release/pipelight
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload pipelight log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipelight-log-macos-x86_64
+          path: pipelight.log
+          if-no-files-found: warn
+          retention-days: 7

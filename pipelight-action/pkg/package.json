@@ -1,0 +1,12 @@
+{
+  "name": "pipelight-action",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "pipelight_action_bg.wasm",
+    "pipelight_action.js",
+    "pipelight_action.d.ts"
+  ],
+  "main": "pipelight_action.js",
+  "types": "pipelight_action.d.ts"
+}

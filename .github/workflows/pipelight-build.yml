@@ -1,0 +1,340 @@
+name: Build pipelight and WASM action
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The matrix covers linux-x86_64 and linux-aarch64. macOS builds run in
+  # macos.yml because hosted macOS runners are frequently unavailable and jobs
+  # that queue too long are cancelled before they start.
+  build-native:
+    name: Build native pipelight (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+          key: pipelight-native-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            pipelight-native-${{ matrix.target }}-
+
+      - name: Build pipelight
+        run: cargo build --release --locked --bin pipelight
+
+      - name: Smoke test the native binary
+        run: |
+          set -euo pipefail
+          ./target/release/pipelight --version
+
+      - name: Upload native binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipelight-native-${{ matrix.target }}
+          path: target/release/pipelight
+          if-no-files-found: error
+          retention-days: 7
+
+  action-test:
+    name: Test action
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+          key: pipelight-action-test-${{ hashFiles('pipelight-action/Cargo.lock') }}
+          restore-keys: |
+            pipelight-action-test-
+
+      - name: Run action unit tests
+        working-directory: pipelight-action
+        run: cargo test --locked
+
+      - name: Check generated entrypoint
+        working-directory: pipelight-action
+        run: |
+          set -euo pipefail
+          node --check index.cjs
+          test -f pkg/pipelight_action.js
+          test -f pkg/pipelight_action_bg.wasm
+
+  # The action package is the WASM artifact here. The pipelight CLI itself
+  # does not compile for wasm32-unknown-unknown (the errno crate requires a
+  # known target OS), so it is only published natively.
+  build-wasm-action:
+    name: Build WASM action
+    needs: [action-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        run: cargo install --locked wasm-pack
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            ~/.cargo/bin
+          key: pipelight-action-${{ runner.os }}-${{ hashFiles('pipelight-action/Cargo.lock') }}
+          restore-keys: |
+            pipelight-action-
+
+      - name: Build action
+        working-directory: pipelight-action
+        run: |
+          set -euo pipefail
+          cargo check --locked --target wasm32-unknown-unknown
+          wasm-pack build --target nodejs --release --no-opt
+          # wasm-pack recreates this file; it is not part of the action.
+          rm -f pkg/.gitignore
+
+      - name: Validate action package
+        working-directory: pipelight-action
+        run: |
+          set -euo pipefail
+          node --check index.cjs
+          test ! -f pkg/.gitignore
+          grep -q '^  main: index.cjs$' action.yaml
+          ! grep -q '^  post: index.cjs$' action.yaml
+
+      - name: Upload WASM action
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipelight-action-wasm
+          path: |
+            pipelight-action/index.cjs
+            pipelight-action/action.yaml
+            pipelight-action/pkg
+          if-no-files-found: error
+          retention-days: 7
+
+  # Run real pipelight jobs on every platform, using the native binary built
+  # above and the Rust/WASM action. The action attaches to the pipeline and
+  # passes the manifest explicitly, so failures fail the job.
+  pipelight-jobs:
+    name: Run pipelight jobs (${{ matrix.target }})
+    needs: [build-native, build-wasm-action]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download native pipelight
+        uses: actions/download-artifact@v4
+        with:
+          name: pipelight-native-${{ matrix.target }}
+          path: native
+
+      - name: Download WASM action
+        uses: actions/download-artifact@v4
+        with:
+          name: pipelight-action-wasm
+          path: action-package
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Put pipelight on PATH
+        run: echo "$PWD/native" >> "$GITHUB_PATH"
+
+      - name: Run pipelight jobs with the action
+        env:
+          INPUT_COMMAND: run ci
+          INPUT_MANIFEST: ci/pipelight.yaml
+          INPUT_PIPELIGHT_PATH: ${{ github.workspace }}/native/pipelight
+          INPUT_CACHE_DIR: ${{ runner.temp }}/pipelight-cache
+          GITHUB_OUTPUT: ${{ runner.temp }}/pipelight-output
+          GITHUB_STATE: ${{ runner.temp }}/pipelight-state
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node action-package/index.cjs 2>&1 | tee out/pipelight.log
+          cat "$GITHUB_OUTPUT"
+
+      - name: Upload pipelight log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipelight-log-${{ matrix.target }}
+          path: out/pipelight.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  smoke:
+    name: Smoke test action (${{ matrix.target }})
+    needs: [build-native, build-wasm-action]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download native pipelight
+        uses: actions/download-artifact@v4
+        with:
+          name: pipelight-native-${{ matrix.target }}
+          path: native
+
+      - name: Download WASM action
+        uses: actions/download-artifact@v4
+        with:
+          name: pipelight-action-wasm
+          path: action-package
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run action with the native pipelight binary
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          printf 'pipelines: []\n' > pipe.yml
+          INPUT_COMMAND=--version \
+          INPUT_PIPELIGHT_PATH="$PWD/native/pipelight" \
+          INPUT_MANIFEST=pipe.yml \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache" \
+          GITHUB_OUTPUT="$PWD/out/version-output" \
+          GITHUB_STATE="$PWD/out/version-state" \
+            node action-package/index.cjs
+          cat out/version-output
+          grep -q 'exit-code=0' out/version-output
+
+      - name: Run a pipeline with the packaged WASM action
+        run: |
+          set -euo pipefail
+          cp examples/pipelight.yaml pipelight.yml
+          INPUT_COMMAND="run simple_example" \
+          INPUT_PIPELIGHT_PATH="$PWD/native/pipelight" \
+          INPUT_MANIFEST=pipelight.yml \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache" \
+          GITHUB_OUTPUT="$PWD/out/pipeline-output" \
+          GITHUB_STATE="$PWD/out/pipeline-state" \
+            node action-package/index.cjs 2>&1 | tee out/pipeline.log
+          cat out/pipeline-output
+          grep -q 'exit-code=0' out/pipeline-output
+
+      - name: Run a failing pipeline (expect failure)
+        id: failing
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          printf 'pipelines:\n  - name: fail\n    steps:\n      - name: step\n        commands: ["exit 7"]\n' > fail.yml
+          set +e
+          INPUT_COMMAND="run fail" \
+          INPUT_PIPELIGHT_PATH="$PWD/native/pipelight" \
+          INPUT_MANIFEST=fail.yml \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache" \
+          GITHUB_OUTPUT="$PWD/out/fail-output" \
+          GITHUB_STATE="$PWD/out/fail-state" \
+            node action-package/index.cjs > out/fail.log 2>&1
+          code=$?
+          set -e
+          cat out/fail.log
+          printf 'exit-code=%s\n' "$code" > out/fail-exit-code
+          test "$code" -ne 0
+
+      - name: Assert failure propagated
+        run: |
+          set -euo pipefail
+          # The step intentionally tolerates the non-zero exit and records it,
+          # so it succeeds when the action failed as expected. The assertions
+          # below verify the exit code and the injected --attach flag.
+          test "${{ steps.failing.outcome }}" = "success"
+          test "$(sed -n 's/^exit-code=//p' out/fail-exit-code)" -ne 0
+          grep -q -- '--attach' out/fail.log
+
+      - name: Build pipelight from source with the action
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p out-build
+          INPUT_COMMAND="run simple_example" \
+          INPUT_PIPELIGHT_PATH="" \
+          INPUT_REPO=${{ github.server_url }}/${{ github.repository }}.git \
+          INPUT_REF=${{ github.sha }} \
+          INPUT_MANIFEST=pipelight.yml \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache-build-${{ matrix.target }}" \
+          GITHUB_OUTPUT="$PWD/out-build/output" \
+          GITHUB_STATE="$PWD/out-build/state" \
+            node action-package/index.cjs 2>&1 | tee out-build/build.log
+          cat out-build/output
+          grep -q 'exit-code=0' out-build/output
+
+      - name: Upload smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs-${{ matrix.target }}
+          path: |
+            out/pipeline.log
+            out/fail.log
+            out-build/build.log
+          if-no-files-found: warn
+          retention-days: 7
