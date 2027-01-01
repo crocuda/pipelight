@@ -17,6 +17,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The matrix covers linux-x86_64 and linux-aarch64. macOS builds run in
+  # macos.yml because hosted macOS runners are frequently unavailable and jobs
+  # that queue too long are cancelled before they start.
   build-native:
     name: Build native pipelight (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
@@ -29,8 +32,6 @@ jobs:
             runner: ubuntu-latest
           - target: linux-aarch64
             runner: ubuntu-24.04-arm
-          - target: macos-arm64
-            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -171,8 +172,6 @@ jobs:
             runner: ubuntu-latest
           - target: linux-aarch64
             runner: ubuntu-24.04-arm
-          - target: macos-arm64
-            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -231,8 +230,6 @@ jobs:
             runner: ubuntu-latest
           - target: linux-aarch64
             runner: ubuntu-24.04-arm
-          - target: macos-arm64
-            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
