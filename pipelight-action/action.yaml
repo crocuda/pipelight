@@ -1,0 +1,43 @@
+---
+name: pipelight
+description: Build the pipelight CLI from source and run a pipelight command.
+inputs:
+  manifest:
+    default: pipelight.yml
+    description: Path to the pipelight manifest used by the build command.
+  artifact:
+    default: pipelight
+    description: Artifact name passed to pipelight build/deploy.
+  command:
+    default: build
+    description: "Command to run: build, deploy, or any other pipelight subcommand."
+  channel:
+    default: stable
+    description: Channel passed to pipelight deploy.
+  ref:
+    default: master
+    description: Git ref of the pipelight source to build when pipelight-path is empty.
+  repo:
+    default: "https://github.com/meta-introspector/pipelight.git"
+    description: Pipelight source repository (URL or local path).
+  pipelight-path:
+    default: ""
+    description: "Existing pipelight binary to run. When empty, the CLI is built from source."
+  cache-dir:
+    default: ~/.cache/pipelight-action
+    description: Directory used to cache the pipelight source and binary.
+  extra-args:
+    default: ""
+    description: Additional arguments appended to the pipelight command (shell-style quoting).
+outputs:
+  pipelight-path:
+    description: Path to the pipelight binary that was built or selected.
+  exit-code:
+    description: Exit status of the pipelight command (0 on success).
+  manifest:
+    description: Absolute path of the manifest that was used.
+  artifact:
+    description: Artifact name that was passed to pipelight.
+runs:
+  using: node24
+  main: index.cjs

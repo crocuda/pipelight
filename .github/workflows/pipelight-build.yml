@@ -1,0 +1,150 @@
+name: Build pipelight and WASM action
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    name: Build native pipelight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+          key: pipelight-native-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: pipelight-native-
+
+      - name: Build pipelight
+        run: cargo build --release --locked --bin pipelight
+
+      - name: Upload native binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipelight-native-linux-x86_64
+          path: target/release/pipelight
+          if-no-files-found: error
+          retention-days: 7
+
+  # The action package is the WASM artifact here. The pipelight CLI itself
+  # does not compile for wasm32-unknown-unknown (the errno crate requires a
+  # known target OS), so it is only published natively.
+  build-wasm-action:
+    name: Build WASM action
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        run: cargo install --locked wasm-pack
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            ~/.cargo/bin
+          key: pipelight-action-${{ runner.os }}-${{ hashFiles('pipelight-action/Cargo.lock') }}
+          restore-keys: pipelight-action-
+
+      - name: Build action
+        working-directory: pipelight-action
+        run: |
+          cargo build --locked
+          wasm-pack build --target nodejs --release --no-opt
+
+      - name: Upload WASM action
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipelight-action-wasm
+          path: |
+            pipelight-action/index.cjs
+            pipelight-action/action.yaml
+            pipelight-action/pkg
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    name: Smoke test action
+    needs: [build-native, build-wasm-action]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download native pipelight
+        uses: actions/download-artifact@v4
+        with:
+          name: pipelight-native-linux-x86_64
+          path: native
+
+      - name: Download WASM action
+        uses: actions/download-artifact@v4
+        with:
+          name: pipelight-action-wasm
+          path: action-package
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run action with the native pipelight binary
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          printf 'pipelines: []\n' > pipe.yml
+          INPUT_COMMAND=--version \
+          INPUT_PIPELIGHT_PATH="$PWD/native/pipelight" \
+          INPUT_MANIFEST=pipe.yml \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache" \
+          GITHUB_OUTPUT="$PWD/out/output" \
+          GITHUB_STATE="$PWD/out/state" \
+            node action-package/index.cjs
+          cat out/output
+
+      - name: Run a pipeline with the packaged WASM action
+        run: |
+          set -euo pipefail
+          cp examples/pipelight.yaml pipelight.yml
+          INPUT_COMMAND="run simple_example" \
+          INPUT_PIPELIGHT_PATH="$PWD/native/pipelight" \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache" \
+          INPUT_MANIFEST=pipelight.yml \
+          GITHUB_OUTPUT="$PWD/out/pipeline-output" \
+          GITHUB_STATE="$PWD/out/pipeline-state" \
+            node action-package/index.cjs
+          cat out/pipeline-output
+
+      - name: Build pipelight from source with the action
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p out-build
+          INPUT_COMMAND=--version \
+          INPUT_PIPELIGHT_PATH="" \
+          INPUT_REPO=${{ github.server_url }}/${{ github.repository }}.git \
+          INPUT_REF=${{ github.sha }} \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache-build" \
+          INPUT_MANIFEST=pipe.yml \
+          GITHUB_OUTPUT="$PWD/out-build/output" \
+          GITHUB_STATE="$PWD/out-build/state" \
+            node action-package/index.cjs
+          cat out-build/output

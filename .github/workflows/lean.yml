@@ -1,0 +1,38 @@
+name: Lean pipelight action smoke
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pipelight:
+    name: pipelight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Builds the CLI with the Rust/WASM action and exposes it on PATH.
+      # This replaces the previous curl install.sh step.
+      - name: Build pipelight with the setup-pipelight action
+        uses: ./.github/actions/setup-pipelight
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          repo: ${{ github.event_name == 'pull_request' && format('https://github.com/{0}.git', github.event.pull_request.head.repo.full_name) || format('https://github.com/{0}.git', github.repository) }}
+
+      - name: Run a pipeline with the built pipelight
+        run: |
+          set -euo pipefail
+          cp examples/pipelight.yaml pipelight.yml
+          pipelight --version
+          pipelight run simple_example
