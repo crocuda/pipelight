@@ -59,5 +59,11 @@ runs:
           echo "pipelight-path was not produced by the action" >&2
           exit 1
         fi
+        # The action caches the binary as pipelight-<os>-<arch>, so expose a
+        # stable `pipelight` name on PATH instead of the cache directory.
+        dir="$(mktemp -d)"
+        cp "$bin" "$dir/pipelight"
+        chmod +x "$dir/pipelight"
         echo "PIPELIGHT_BIN=$bin" >> "$GITHUB_ENV"
-        echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+        echo "PIPELIGHT_PATH=$dir/pipelight" >> "$GITHUB_ENV"
+        echo "$dir" >> "$GITHUB_PATH"
