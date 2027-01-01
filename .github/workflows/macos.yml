@@ -7,7 +7,7 @@ name: Build pipelight on macOS
 
 on:
   push:
-    branches: [main, master]
+    # branches: [main, master]
   workflow_dispatch:
 
 permissions:
