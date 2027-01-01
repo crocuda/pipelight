@@ -297,12 +297,17 @@ jobs:
           code=$?
           set -e
           cat out/fail.log
+          printf 'exit-code=%s\n' "$code" > out/fail-exit-code
           test "$code" -ne 0
 
       - name: Assert failure propagated
         run: |
           set -euo pipefail
-          test "${{ steps.failing.outcome }}" = "failure"
+          # The step intentionally tolerates the non-zero exit and records it,
+          # so it succeeds when the action failed as expected. The assertions
+          # below verify the exit code and the injected --attach flag.
+          test "${{ steps.failing.outcome }}" = "success"
+          test "$(sed -n 's/^exit-code=//p' out/fail-exit-code)" -ne 0
           grep -q -- '--attach' out/fail.log
 
       - name: Build pipelight from source with the action

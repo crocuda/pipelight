@@ -7,7 +7,7 @@ name: Build pipelight on macOS
 
 on:
   push:
-    branches: [main, master, kilo/winter-logic-ihd]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ env:
 jobs:
   pipelight:
     name: pipelight (macos-x86_64)
-    runs-on: macos-15-large
+    runs-on: macos-13
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
