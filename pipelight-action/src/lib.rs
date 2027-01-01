@@ -266,10 +266,10 @@ fn build_pipelight(input: &Input) -> Result<String, Error> {
     let cache_dir = expand_tilde(&input.cache_dir)?;
     mkdir_p(&cache_dir, true);
 
-    let target = host_target()?;
+    let host = host_target()?;
     let bin_dir = format!("{cache_dir}/bin");
-    let binary = format!("{bin_dir}/pipelight-{target}");
-    let stamp = format!("{bin_dir}/pipelight-{target}.stamp");
+    let binary = format!("{bin_dir}/{}", host.cache_name());
+    let stamp = format!("{bin_dir}/pipelight-{}.stamp", host.key);
     let source = format!("{cache_dir}/src/pipelight");
 
     ensure_toolchain()?;
@@ -289,7 +289,7 @@ fn build_pipelight(input: &Input) -> Result<String, Error> {
         input.r#ref,
         head.trim(),
         toolchain.trim(),
-        target
+        host.key
     );
 
     if path_exists(&binary)
@@ -303,7 +303,7 @@ fn build_pipelight(input: &Input) -> Result<String, Error> {
     log!(
         "building pipelight {} ({}) from {} at {head}",
         input.r#ref,
-        target,
+        host.key,
         input.repo
     );
 
@@ -316,7 +316,7 @@ fn build_pipelight(input: &Input) -> Result<String, Error> {
     cargo_args.push("pipelight".to_string());
     run_command("cargo", &cargo_args, Some(&source))?;
 
-    let built = format!("{source}/target/release/pipelight");
+    let built = format!("{source}/target/release/{}", host.built_binary());
     if !path_exists(&built) {
         return Err(Error::from(format!(
             "pipelight build finished but {built} was not created",
@@ -331,25 +331,57 @@ fn build_pipelight(input: &Input) -> Result<String, Error> {
     Ok(binary)
 }
 
-fn host_target() -> Result<String, Error> {
+#[derive(Debug)]
+struct HostTarget {
+    key: String,
+    windows: bool,
+}
+
+impl HostTarget {
+    fn cache_name(&self) -> String {
+        format!(
+            "pipelight-{}{}",
+            self.key,
+            if self.windows { ".exe" } else { "" }
+        )
+    }
+
+    fn built_binary(&self) -> String {
+        format!("pipelight{}", if self.windows { ".exe" } else { "" })
+    }
+}
+
+fn host_target_from(platform: &str, arch: &str) -> HostTarget {
+    let os = match platform {
+        "linux" => "linux",
+        "darwin" => "macos",
+        "freebsd" => "freebsd",
+        "win32" => "windows",
+        other => other,
+    };
+    let arch = match arch {
+        "x86_64" | "amd64" | "x64" => "x86_64",
+        "aarch64" | "arm64" => "aarch64",
+        "arm" | "armv7l" | "armv6l" => "arm",
+        "i386" | "i686" | "ia32" => "x86",
+        "ppc64" | "ppc64le" => "ppc64",
+        "s390x" => "s390x",
+        other => other,
+    };
+    HostTarget {
+        key: format!("{os}-{arch}"),
+        windows: platform == "win32",
+    }
+}
+
+fn host_target() -> Result<HostTarget, Error> {
     let platform = node_os_platform()
         .as_string()
         .ok_or_else(|| Error::from("node:os platform returned a non-string value"))?;
     let arch = node_os_arch()
         .as_string()
         .ok_or_else(|| Error::from("node:os arch returned a non-string value"))?;
-    let os = match platform.as_str() {
-        "linux" => "linux",
-        "darwin" => "macos",
-        "freebsd" => "freebsd",
-        other => other,
-    };
-    let arch = match arch.as_str() {
-        "x86_64" | "amd64" | "x64" => "x86_64",
-        "aarch64" | "arm64" => "aarch64",
-        other => other,
-    };
-    Ok(format!("{os}-{arch}"))
+    Ok(host_target_from(&platform, &arch))
 }
 
 fn ensure_toolchain() -> Result<(), Error> {
@@ -560,4 +592,38 @@ extern "C" {
 
     #[wasm_bindgen(js_name = "copyFileSync")]
     fn __fs_copy(from: &str, to: &str);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_target_from;
+
+    #[test]
+    fn maps_common_host_architectures() {
+        assert_eq!(host_target_from("linux", "x64").key, "linux-x86_64");
+        assert_eq!(host_target_from("linux", "x86_64").key, "linux-x86_64");
+        assert_eq!(host_target_from("linux", "arm64").key, "linux-aarch64");
+        assert_eq!(host_target_from("darwin", "arm64").key, "macos-aarch64");
+        assert_eq!(host_target_from("darwin", "x64").key, "macos-x86_64");
+        assert_eq!(host_target_from("freebsd", "amd64").key, "freebsd-x86_64");
+        assert_eq!(host_target_from("linux", "arm").key, "linux-arm");
+        assert_eq!(host_target_from("linux", "i686").key, "linux-x86");
+    }
+
+    #[test]
+    fn windows_targets_use_exe() {
+        let target = host_target_from("win32", "x64");
+        assert_eq!(target.key, "windows-x86_64");
+        assert!(target.windows);
+        assert_eq!(target.cache_name(), "pipelight-windows-x86_64.exe");
+        assert_eq!(target.built_binary(), "pipelight.exe");
+    }
+
+    #[test]
+    fn other_targets_have_no_exe() {
+        let target = host_target_from("linux", "arm64");
+        assert!(!target.windows);
+        assert_eq!(target.cache_name(), "pipelight-linux-aarch64");
+        assert_eq!(target.built_binary(), "pipelight");
+    }
 }

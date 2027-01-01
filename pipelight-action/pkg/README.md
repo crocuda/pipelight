@@ -6,6 +6,11 @@ A GitHub Action written in Rust and compiled to WebAssembly with
 The crate is standalone (it has its own workspace) and can be moved to
 `meta-introspector/wasm-actions` without changes.
 
+It builds and runs for the host architecture: Linux x86_64/aarch64,
+macOS arm64/x86_64, FreeBSD and Windows x86_64 (Windows binaries use the
+`.exe` suffix). The build workflow publishes native pipelight binaries per
+target and runs the action on each of them.
+
 The action selects or builds the pipelight CLI and runs a pipelight command.
 It never downloads an installer script: when `pipelight-path` is empty it clones
 the pipelight source with Git, builds the `pipelight` binary with Cargo, caches

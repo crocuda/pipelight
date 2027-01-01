@@ -11,8 +11,18 @@ permissions:
 
 jobs:
   build-native:
-    name: Build native pipelight
-    runs-on: ubuntu-latest
+    name: Build native pipelight (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -24,8 +34,9 @@ jobs:
           path: |
             ~/.cargo/git
             ~/.cargo/registry
-          key: pipelight-native-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: pipelight-native-
+          key: pipelight-native-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            pipelight-native-${{ matrix.target }}-
 
       - name: Build pipelight
         run: cargo build --release --locked --bin pipelight
@@ -33,7 +44,7 @@ jobs:
       - name: Upload native binary
         uses: actions/upload-artifact@v4
         with:
-          name: pipelight-native-linux-x86_64
+          name: pipelight-native-${{ matrix.target }}
           path: target/release/pipelight
           if-no-files-found: error
           retention-days: 7
@@ -82,16 +93,26 @@ jobs:
           retention-days: 7
 
   smoke:
-    name: Smoke test action
+    name: Smoke test action (${{ matrix.target }})
     needs: [build-native, build-wasm-action]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Download native pipelight
         uses: actions/download-artifact@v4
         with:
-          name: pipelight-native-linux-x86_64
+          name: pipelight-native-${{ matrix.target }}
           path: native
 
       - name: Download WASM action
@@ -142,7 +163,7 @@ jobs:
           INPUT_PIPELIGHT_PATH="" \
           INPUT_REPO=${{ github.server_url }}/${{ github.repository }}.git \
           INPUT_REF=${{ github.sha }} \
-          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache-build" \
+          INPUT_CACHE_DIR="$RUNNER_TEMP/pipelight-cache-build-${{ matrix.target }}" \
           INPUT_MANIFEST=pipe.yml \
           GITHUB_OUTPUT="$PWD/out-build/output" \
           GITHUB_STATE="$PWD/out-build/state" \

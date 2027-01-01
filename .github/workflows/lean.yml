@@ -11,8 +11,18 @@ permissions:
 
 jobs:
   pipelight:
-    name: pipelight
-    runs-on: ubuntu-latest
+    name: pipelight (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
 
